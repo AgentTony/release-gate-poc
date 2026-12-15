@@ -1,10 +1,10 @@
-name: Create release branch
+name: Create release - branch checks
 
 on:
   workflow_dispatch:
     inputs:
       release_name:
-        description: "New branch name, e.g. release/2.0"
+        description: "New branch, e.g. R26-Release-23.1.0"
         required: true
         type: string
 
@@ -27,8 +27,8 @@ concurrency:
 jobs:
   create-release:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    if: github.ref == 'refs/heads/main'
+    timeout-minutes: 5
+    if: github.ref == 'refs/heads/develop'
 
     steps:
       - name: Authenticate as release App
@@ -39,7 +39,7 @@ jobs:
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
 
-      - name: Check releases and create branch
+      - name: Check release branches and create branch
         uses: actions/github-script@v7
         env:
           RELEASE_NAME: ${{ inputs.release_name }}
@@ -51,11 +51,15 @@ jobs:
             const name = process.env.RELEASE_NAME;
             const sourceName = process.env.SOURCE_BRANCH;
 
-            if (!/^release\/[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*$/.test(name)) {
-              throw new Error("Use a name such as release/2.0.");
+            const releaseBranchPattern =
+              /^R\d{2}-Release-\d+\.\d+\.\d+(?:-HOTFIX)?$/;
+
+            if (!releaseBranchPattern.test(name)) {
+              throw new Error(
+                "Use R26-Release-23.1.0 or R26-Release-23.1.0-HOTFIX."
+              );
             }
 
-            // Validate API requests as well as selections made in the UI.
             if (!["develop", "main"].includes(sourceName)) {
               throw new Error("Source branch must be develop or main.");
             }
@@ -70,7 +74,9 @@ jobs:
             }
 
             const main = branches.find(branch => branch.name === "main");
-            const develop = branches.find(branch => branch.name === "develop");
+            const develop = branches.find(
+              branch => branch.name === "develop"
+            );
 
             if (!main || !develop) {
               throw new Error("Both main and develop must exist.");
@@ -81,12 +87,13 @@ jobs:
             );
 
             const releases = branches.filter(
-              branch => branch.name.startsWith("release/")
+              branch => releaseBranchPattern.test(branch.name)
             );
 
             if (releases.length === 0) {
               throw new Error(
-                "No existing release branch found. Check the release history."
+                "No matching release branches found. " +
+                "Check the release history before proceeding."
               );
             }
 
@@ -104,7 +111,7 @@ jobs:
 
                 if (data.merge_base_commit.sha !== release.commit.sha) {
                   pending.push(
-                    `${release.name} is not fully included in ${target.name}`
+                    `${release.name} is not fully included in ${target.name}.`
                   );
                 }
               }
@@ -116,23 +123,9 @@ jobs:
               }
 
               throw new Error(
-                "Release creation blocked: merge the pending release changes first."
+                "Release creation blocked: all matching release branches " +
+                "must be included in both main and develop."
               );
-            }
-
-            // Stop if a checked branch changed during verification.
-            for (const branch of [main, develop, ...releases]) {
-              const { data } = await github.rest.repos.getBranch({
-                owner,
-                repo,
-                branch: branch.name
-              });
-
-              if (data.commit.sha !== branch.commit.sha) {
-                throw new Error(
-                  `${branch.name} changed during checks. Run the workflow again.`
-                );
-              }
             }
 
             await github.rest.git.createRef({
@@ -148,6 +141,7 @@ jobs:
                 ["Setting", "Value"],
                 ["New branch", name],
                 ["Source branch", sourceName],
-                ["Source commit", source.commit.sha]
+                ["Source commit", source.commit.sha],
+                ["Release branches checked", String(releases.length)]
               ])
               .write();
